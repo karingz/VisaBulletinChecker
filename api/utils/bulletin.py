@@ -3,47 +3,90 @@ from bs4 import BeautifulSoup
 from datetime import datetime
 
 BASE_URL = "https://travel.state.gov"
-INDEX_URL = f"{BASE_URL}/content/travel/en/legal/visa-law0/visa-bulletin.html"
 
-def get_bulletin_date_from_slug(slug):
-    parts = slug.split("/")[-1].replace("visa-bulletin-for-", "").replace(".html", "")
-    month_name, year = parts.split("-")
-    return month_name.capitalize(), year
+# travel.state.gov blocks automated clients (Cloudflare 403), so bulletin data
+# comes from the public-domain dataset at github.com/armanckeser/visa-bulletin-data.
+DATASET_BASE = "https://raw.githubusercontent.com/armanckeser/visa-bulletin-data/main/data"
+LATEST_URL = f"{DATASET_BASE}/latest.json"
+ALL_BULLETINS_URL = f"{DATASET_BASE}/visa_bulletin.json"
 
-# Scraping Functions
-def fetch_index_page():
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+# Dataset codes -> labels as they appear in the official bulletin tables
+DATASET_COUNTRIES = [
+    ("ROW", "All Other"),
+    ("CN", "China"),
+    ("IN", "India"),
+    ("MX", "Mexico"),
+    ("PH", "Philippines"),
+]
+DATASET_CATEGORIES = [
+    ("EB1", "1st"),
+    ("EB2", "2nd"),
+    ("EB3", "3rd"),
+    ("EW", "Other Workers"),
+    ("EB4", "4th"),
+    ("EB4_RW", "Certain Religious Workers"),
+    ("EB5_UNRESERVED", "5th Unreserved"),
+    ("EB5_RURAL", "5th Rural"),
+    ("EB5_HIGH_UNEMPLOYMENT", "5th High Unemployment"),
+    ("EB5_INFRASTRUCTURE", "5th Infrastructure"),
+]
+# The dataset sometimes labels the unreserved EB-5 row with its visa classes
+CATEGORY_ALIASES = {"EB5_UNRESERVED_I5_R5": "EB5_UNRESERVED"}
+
+def fetch_json(url):
     try:
-        resp = requests.get(INDEX_URL)
+        resp = requests.get(url, timeout=30)
         resp.raise_for_status()
-        return BeautifulSoup(resp.content, "html.parser")
+        return resp.json()
     except Exception as e:
-        raise RuntimeError(f"Failed to fetch index page: {e}")
+        raise RuntimeError(f"Failed to fetch bulletin data: {e}")
 
-def find_current_bulletin_link(soup):
-    # Check "Upcoming Visa Bulletin" first — when it has a link, it's the newest
-    for section in soup.find_all("li", class_="current"):
-        h2 = section.find("h2")
-        if h2 and "upcoming" in h2.get_text(strip=True).lower():
-            link = section.find("a", class_="btn btn-lg btn-success")
-            if link and link.get("href"):
-                return link.get("href")
+def official_bulletin_url(bulletin):
+    """'2026-12' -> the travel.state.gov page. Bulletins are filed by fiscal
+    year, which starts in October, so Oct-Dec go under the next year's folder."""
+    year, month = (int(x) for x in bulletin.split("-"))
+    fiscal_year = year + 1 if month >= 10 else year
+    slug = f"visa-bulletin-for-{MONTH_NAMES[month - 1].lower()}-{year}"
+    return f"{BASE_URL}/content/travel/en/legal/visa-law0/visa-bulletin/{fiscal_year}/{slug}.html"
 
-    # Fall back to "Current Visa Bulletin"
-    current_section = soup.find("li", class_="current")
-    if not current_section:
-        raise ValueError("Could not find the 'Current Visa Bulletin' section.")
-    link = current_section.find("a", class_="btn btn-lg btn-success")
-    if not link or not link.get("href"):
-        raise ValueError("Could not find a valid link to the current visa bulletin.")
-    return link.get("href")
+def _format_cell(row):
+    """Dataset row -> bulletin notation: '01APR25', 'C' or 'U'."""
+    if row is None:
+        return "-"
+    if row["status"] == "current":
+        return "C"
+    if row["status"] == "unavailable":
+        return "U"
+    return datetime.strptime(row["date"], "%Y-%m-%d").strftime("%d%b%y").upper()
 
-def fetch_bulletin_page(link):
-    try:
-        resp = requests.get(link)
-        resp.raise_for_status()
-        return BeautifulSoup(resp.content, "html.parser")
-    except Exception as e:
-        raise RuntimeError(f"Failed to fetch bulletin page: {e}")
+def build_bulletin_soup(rows):
+    """Rebuild the two employment tables in the same shape as the official page,
+    so the existing table formatting and extraction code works unchanged."""
+    cells = {
+        (r["chart"], CATEGORY_ALIASES.get(r["category"], r["category"]), r["country"]): r
+        for r in rows if r["kind"] == "employment"
+    }
+    html = ""
+    for chart in ("final_action", "dates_for_filing"):
+        html += "<table><tr><td><b>Employment-based</b></td>"
+        html += "".join(f"<td><b>{label}</b></td>" for _, label in DATASET_COUNTRIES)
+        html += "</tr>"
+        for code, label in DATASET_CATEGORIES:
+            if not any((chart, code, c) in cells for c, _ in DATASET_COUNTRIES):
+                continue
+            html += f"<tr><td>{label}</td>"
+            html += "".join(
+                f"<td>{_format_cell(cells.get((chart, code, c)))}</td>"
+                for c, _ in DATASET_COUNTRIES
+            )
+            html += "</tr>"
+        html += "</table>"
+    return BeautifulSoup(html, "html.parser")
 
 def extract_target_tables(soup):
     tables = []
@@ -219,20 +262,18 @@ def append_last_updated_time(msg):
 # Main Function
 def run_check(return_month=False, return_eb2=False):
     try:
-        # Step 1: Scrape the index page and find the current bulletin link
-        index_soup = fetch_index_page()
-        href = find_current_bulletin_link(index_soup)
-        matched_link = BASE_URL + href if href.startswith("/") else href
+        # Step 1: Fetch the latest bulletin from the dataset
+        latest = fetch_json(LATEST_URL)
+        bulletin = latest["bulletin"]  # "YYYY-MM"
+        year, month = bulletin.split("-")
+        bulletin_month, bulletin_year = MONTH_NAMES[int(month) - 1], year
+        matched_link = official_bulletin_url(bulletin)
 
-        # Step 2: Extract month/year from the bulletin link
-        matched_slug = href.split("/")[-1]
-        bulletin_month, bulletin_year = get_bulletin_date_from_slug(matched_slug)
-
-        # Step 3: Scrape the bulletin page and extract the target tables
-        bulletin_soup = fetch_bulletin_page(matched_link)
+        # Step 2: Rebuild the employment tables
+        bulletin_soup = build_bulletin_soup(latest["rows"])
         tables = extract_target_tables(bulletin_soup)
 
-        # Step 4: Format the tables and message
+        # Step 3: Format the tables and message
         final_action_html = format_table_html(tables[0])
         filing_dates_html = format_table_html(tables[1]) if len(tables) > 1 else ""
         msg = format_message(matched_link, bulletin_month, bulletin_year, final_action_html, filing_dates_html)

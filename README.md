@@ -6,7 +6,7 @@ A web app that tracks the latest U.S. Department of State Visa Bulletin for empl
 
 ## Features
 
-- **Current Bulletin Display** — Scrapes the official [Visa Bulletin](https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin.html) and shows Final Action Dates and Dates for Filing across EB-1, EB-2, and EB-3 categories for all chargeability areas (All Other, China, India, Mexico, Philippines)
+- **Current Bulletin Display** — Loads the latest [Visa Bulletin](https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin.html) data from the public-domain [visa-bulletin-data](https://github.com/armanckeser/visa-bulletin-data) dataset and shows Final Action Dates and Dates for Filing across EB-1, EB-2, and EB-3 categories for all chargeability areas (All Other, China, India, Mexico, Philippines)
 - **Email Subscriptions** — Subscribe to get notified when a new bulletin drops. Emails are only sent once per bulletin month, with one-click unsubscribe
 - **Historical Trends** — Interactive Chart.js visualizations of priority date movement over time, with color-coded change indicators
 - **Automated Checking** — GitHub Actions runs hourly to detect new bulletins and email subscribers
@@ -16,7 +16,7 @@ A web app that tracks the latest U.S. Department of State Visa Bulletin for empl
 | Layer | Tech |
 |-------|------|
 | Backend | Python, Flask |
-| Scraping | BeautifulSoup4, Requests |
+| Data | [visa-bulletin-data](https://github.com/armanckeser/visa-bulletin-data) (JSON), Requests, BeautifulSoup4 |
 | Database | PostgreSQL (Neon) |
 | Frontend | HTML/CSS/JS, Chart.js, Font Awesome |
 | Deployment | Vercel (serverless) |
@@ -34,13 +34,13 @@ api/
 │   ├── history.html          # Historical trends page
 │   └── unsubscribe.html      # Unsubscribe confirmation
 └── utils/
-    ├── bulletin.py           # Scraping & formatting
+    ├── bulletin.py           # Data loading & formatting
     ├── db.py                 # Database operations
     ├── email.py              # Email sending & validation
     ├── hits.py               # Traffic tracking
     └── subscription.py       # Subscription management
 scripts/
-└── backfill_history.py       # One-time historical data backfill
+└── backfill_history.py       # Historical data backfill from the dataset
 .github/workflows/
 └── trigger_check_bulletin.yml  # Hourly cron job
 ```
@@ -92,7 +92,7 @@ graph TD
     C[User Browser] -->|Visit Site| V
 
     subgraph Vercel [Vercel Serverless]
-        V[Flask App] --> S[Scrape USCIS Site]
+        V[Flask App] --> S[Fetch visa-bulletin-data]
         S --> P[Check Bulletin Update]
         V -->|Read cache, subscriptions,\nhistory, hit counts| N
         V -->|Write cache, history,\nnew subscriptions| N
@@ -112,8 +112,8 @@ graph TD
     D -->|No| I[Serve Cached Result]
 ```
 
-1. The app scrapes the State Department's Visa Bulletin index page for the latest bulletin link
-2. Parses employment-based tables to extract priority dates for all categories and countries
-3. Caches results in the database to minimize scraping
+1. The app reads the latest bulletin from [visa-bulletin-data](https://github.com/armanckeser/visa-bulletin-data) (travel.state.gov blocks automated clients with Cloudflare)
+2. Rebuilds the employment-based tables and extracts priority dates for all categories and countries
+3. Caches results in the database
 4. When a new bulletin month is detected, emails all subscribers and records history
 5. GitHub Actions triggers the check hourly; page visits also trigger a check

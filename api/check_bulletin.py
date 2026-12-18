@@ -21,7 +21,9 @@ def check_bulletin():
     # Scrape fresh
     result, bulletin_month, records, bulletin_url = run_check(return_month=True, return_eb2=True)
     if not bulletin_month:
-        return {"statusCode": 200, "body": {"error": "Failed to fetch bulletin"}}
+        import re
+        detail = re.sub(r"<[^>]+>", "", result).replace("❌", "").strip()
+        return {"statusCode": 500, "body": {"error": "Failed to fetch bulletin", "detail": detail}}, 500
 
     # Update cache
     save_cached_bulletin(result, bulletin_month)

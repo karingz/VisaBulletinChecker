@@ -1,13 +1,30 @@
 import os
 from flask import Flask, request
-from api.utils.bulletin import run_check
-from api.utils.db import get_cached_bulletin, save_cached_bulletin, save_bulletin_history
+from datetime import date
+from api.utils.bulletin import run_check, fetch_records_for_months, official_bulletin_url
+from api.utils.db import get_cached_bulletin, save_cached_bulletin, save_bulletin_history, get_bulletin_history
 from api.utils.subscription import load_subscriptions, save_subscriptions
 from api.utils.email import send_email
 
 CRON_SECRET = os.getenv("CRON_SECRET")
 
 app = Flask(__name__)
+
+def fill_history_gaps(current, lookback_months=12):
+    """Save any bulletins missing from history in the year before `current`
+    (e.g. months skipped while the check was failing)."""
+    saved = {h["bulletin_month"] for h in get_bulletin_history()}
+    missing = []
+    y, m = current.year, current.month
+    for _ in range(lookback_months):
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+        if date(y, m, 1) not in saved:
+            missing.append(f"{y}-{m:02d}")
+    if not missing:
+        return
+    for bulletin, records in fetch_records_for_months(missing).items():
+        year, month = (int(x) for x in bulletin.split("-"))
+        save_bulletin_history(date(year, month, 1), records, official_bulletin_url(bulletin))
 
 @app.route("/api/check_bulletin", methods=["GET"])
 def check_bulletin():
@@ -35,6 +52,7 @@ def check_bulletin():
             parts = bulletin_month.split("-")
             bm_date = dt.strptime(f"{parts[1]} {parts[0]}", "%B %Y").date()
             save_bulletin_history(bm_date, records, bulletin_url)
+            fill_history_gaps(bm_date)
         except Exception:
             pass
 

@@ -88,6 +88,21 @@ def build_bulletin_soup(rows):
         html += "</table>"
     return BeautifulSoup(html, "html.parser")
 
+def fetch_records_for_months(months):
+    """Employment records for the given 'YYYY-MM' bulletins, from the full dataset.
+    Returns {bulletin: records}; months the dataset lacks are left out."""
+    wanted = set(months)
+    by_bulletin = {}
+    for row in fetch_json(ALL_BULLETINS_URL):
+        if row["kind"] == "employment" and row["bulletin"] in wanted:
+            by_bulletin.setdefault(row["bulletin"], []).append(row)
+    result = {}
+    for bulletin, rows in by_bulletin.items():
+        records = extract_employment_data(build_bulletin_soup(rows))
+        if records:
+            result[bulletin] = records
+    return result
+
 def extract_target_tables(soup):
     tables = []
     for bold in soup.find_all("b"):
